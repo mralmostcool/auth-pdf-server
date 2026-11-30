@@ -27,3 +27,8 @@ Only the following port ranges are allowed for services in this project:
   - Example: route `/v3/api-docs` -> file `posting-cli/v3/api-docs.posting.yaml`
 - **Environment**: Maintain a posting environment file `posting-cli/.env` referencing `BASE_URL=http://localhost:7001` so that requests can be executed directly with `posting --collection ./posting-cli`.
 - Whenever new endpoints are created or modified in the backend, corresponding `.posting.yaml` request files must be created or updated within matching folder hierarchy.
+
+## 5. Version Control Tooling
+- Always use standard `git` CLI commands (`git push`, `git status`, `git commit`, etc.).
+- Never use GitHub CLI (`gh`).
+
