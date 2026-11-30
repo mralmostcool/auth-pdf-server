@@ -2,9 +2,17 @@
 @plugin "daisyui";
 
 :root {
+  --floral-white: #fffcf2ff;
+  --dust-grey: #ccc5b9ff;
+  --charcoal-brown: #403d39ff;
+  --carbon-black: #252422ff;
+  --spicy-paprika: #eb5e28ff;
+
   font-family: var(--font-geist-sans), ui-sans-serif, system-ui, sans-serif;
 }
 
 body {
+  background-color: var(--carbon-black);
+  color: var(--floral-white);
   font-family: var(--font-geist-sans), ui-sans-serif, system-ui, sans-serif;
 }

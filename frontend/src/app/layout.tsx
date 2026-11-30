@@ -13,8 +13,8 @@ const geistMono = Geist_Mono({
 });
 
 export const metadata: Metadata = {
-  title: "Auth PDF Server",
-  description: "Auth PDF Server Dashboard",
+  title: "Walt Whitman",
+  description: "Walt Whitman Quote - Bento Box Material You UI",
 };
 
 export default function RootLayout({
@@ -23,8 +23,8 @@ export default function RootLayout({
   children: React.ReactNode;
 }>) {
   return (
-    <html lang="en" data-theme="corporate" className={`${geistSans.variable} ${geistMono.variable} h-full`}>
-      <body className="min-h-full font-sans antialiased bg-base-100 text-base-content">
+    <html lang="en" className={`${geistSans.variable} ${geistMono.variable} h-full overflow-hidden`}>
+      <body className="h-full w-full overflow-hidden font-sans antialiased bg-[#1b1b1f] text-[#e3e2e6] select-none">
         {children}
       </body>
     </html>
