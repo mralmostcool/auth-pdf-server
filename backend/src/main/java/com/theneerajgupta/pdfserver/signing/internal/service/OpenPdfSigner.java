@@ -199,8 +199,8 @@ public class OpenPdfSigner {
         return switch (keyAlgorithm.toUpperCase()) {
             case "RSA" -> "SHA256withRSA";
             case "EC", "ECDSA" -> "SHA256withECDSA";
-            case "ED25519", "EDDSA" -> "Ed25519";
-            default -> throw new BadRequestException("Unsupported private key algorithm: " + keyAlgorithm);
+            default -> throw new BadRequestException(
+                    "Algorithm " + keyAlgorithm + " is not supported for PDF PKCS#7 signatures; use RSA-2048, RSA-4096, or ECDSA-P256");
         };
     }
 }
