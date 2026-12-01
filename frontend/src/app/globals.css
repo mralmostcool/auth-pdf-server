@@ -1,18 +1,20 @@
 @import "tailwindcss";
-@plugin "daisyui";
-
-:root {
-  --floral-white: #fffcf2ff;
-  --dust-grey: #ccc5b9ff;
-  --charcoal-brown: #403d39ff;
-  --carbon-black: #252422ff;
-  --spicy-paprika: #eb5e28ff;
-
-  font-family: var(--font-geist-sans), ui-sans-serif, system-ui, sans-serif;
+@plugin "daisyui" {
+  themes: night --default, dim, dark, corporate, light;
 }
 
-body {
-  background-color: var(--carbon-black);
-  color: var(--floral-white);
-  font-family: var(--font-geist-sans), ui-sans-serif, system-ui, sans-serif;
+@theme inline {
+  --font-sans: var(--font-geist-sans), sans-serif;
+  --font-mono: var(--font-geist-sans), sans-serif;
+  --default-font-family: var(--font-geist-sans), sans-serif;
+}
+
+html,
+body,
+code,
+pre,
+kbd,
+samp,
+.mockup-code {
+  font-family: var(--font-geist-sans), sans-serif;
 }
