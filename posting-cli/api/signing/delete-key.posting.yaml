@@ -1,0 +1,4 @@
+name: Delete Signing Key
+description: Deletes a persisted signing key by ID
+method: DELETE
+url: ${BASE_URL}/api/signing/keys/${KEY_ID}

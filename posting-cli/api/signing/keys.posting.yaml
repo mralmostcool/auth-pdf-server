@@ -1,0 +1,6 @@
+name: List Signing Keys
+description: Returns a paginated list of persisted X.509/PKCS#12 signing keys
+method: GET
+url: ${BASE_URL}/api/signing/keys
+headers:
+  Accept: application/json

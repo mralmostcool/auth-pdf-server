@@ -1,0 +1,6 @@
+name: Verify PDF Signatures
+description: Verifies embedded PKCS#7 digital signatures in a stored PDF document
+method: GET
+url: ${BASE_URL}/api/pdf/${PDF_ID}/verify
+headers:
+  Accept: application/json

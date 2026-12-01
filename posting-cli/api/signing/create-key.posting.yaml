@@ -1,0 +1,20 @@
+name: Create Signing Key
+description: Generates a new X.509 certificate, keypair, and PKCS#12 keystore in PostgreSQL
+method: POST
+url: ${BASE_URL}/api/signing/keys
+headers:
+  Content-Type: application/json
+  Accept: application/json
+body:
+  content: |
+    {
+      "commonName": "Neeraj Gupta",
+      "organization": "Auth-PDF Security",
+      "country": "IN",
+      "format": "PKCS12",
+      "algorithm": "RSA-2048",
+      "validityYears": 2,
+      "pinProtected": true,
+      "pinCode": "123456",
+      "slotLabel": "USB-SLOT-0"
+    }

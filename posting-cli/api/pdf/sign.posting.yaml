@@ -1,0 +1,16 @@
+name: Sign PDF Document
+description: Digitally signs a stored PDF document with a persisted or auto-provisioned signing key
+method: POST
+url: ${BASE_URL}/api/pdf/${PDF_ID}/sign
+headers:
+  Content-Type: application/json
+  Accept: application/json
+body:
+  content: |
+    {
+      "keyId": null,
+      "pin": "123456",
+      "reason": "Digitally sealed via Auth-PDF",
+      "location": "Auth-PDF Server",
+      "signerName": "Neeraj Gupta"
+    }
