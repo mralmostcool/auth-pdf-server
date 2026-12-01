@@ -4,10 +4,11 @@ import { useCallback, useEffect, useState } from "react";
 import { UnifiedSecurityToken } from "@/lib/security-token";
 import {
   PdfDocument,
-  PdfPageResponse,
+  PdfVerificationResponse,
+  SpringPageResponse,
   formatBytes,
   formatTimestamp,
-  normalizePdfPage,
+  normalizeSpringPage,
 } from "@/lib/pdf-types";
 
 interface PdfWorkspaceProps {
@@ -21,8 +22,8 @@ This document was dynamically rendered on the Spring Boot OpenPDF engine and per
 Document Lifecycle:
 1. Draft & Render: Backend generates A4 PDF bytes.
 2. Storage & Index: Object uploaded to MinIO; metadata stored in PostgreSQL.
-3. Key Mounting: Signer mounts PKCS#12 / PEM / Hardware Token in the dock.
-4. Cryptographic Seal: Backend attaches CMS/PAdES digital signature and returns signed PDF.`;
+3. Key Issuance: Backend issues X.509 certificate & encrypted PKCS#12 keystore.
+4. Cryptographic Seal: Backend embeds detached PKCS#7 signature and verifies integrity.`;
 
 export default function PdfWorkspace({ activeToken }: PdfWorkspaceProps) {
   const [documents, setDocuments] = useState<PdfDocument[]>([]);
@@ -41,9 +42,23 @@ export default function PdfWorkspace({ activeToken }: PdfWorkspaceProps) {
   const [generating, setGenerating] = useState(false);
   const [generateError, setGenerateError] = useState<string | null>(null);
 
+  const [showSignModal, setShowSignModal] = useState(false);
+  const [signPin, setSignPin] = useState("");
+  const [signReason, setSignReason] = useState("Digitally sealed via Auth-PDF");
+  const [signLocation, setSignLocation] = useState("Auth-PDF Workstation");
+  const [fallbackSigner, setFallbackSigner] = useState("Neeraj Gupta");
+  const [signing, setSigning] = useState(false);
+  const [signError, setSignError] = useState<string | null>(null);
+
+  const [verifying, setVerifying] = useState(false);
+  const [verification, setVerification] = useState<PdfVerificationResponse | null>(
+    null
+  );
+  const [verifyError, setVerifyError] = useState<string | null>(null);
+
   const applyPageData = useCallback(
-    (data: PdfPageResponse, preferredSelectId?: string) => {
-      const normalized = normalizePdfPage(data);
+    (data: SpringPageResponse<PdfDocument>, preferredSelectId?: string) => {
+      const normalized = normalizeSpringPage(data);
       setDocuments(normalized.items);
       setTotalElements(normalized.totalElements);
       setTotalPages(Math.max(1, normalized.totalPages));
@@ -77,7 +92,7 @@ export default function PdfWorkspace({ activeToken }: PdfWorkspaceProps) {
         if (!res.ok) {
           throw new Error(data?.message || `Failed to load PDFs (${res.status})`);
         }
-        applyPageData(data as PdfPageResponse, preferredSelectId);
+        applyPageData(data as SpringPageResponse<PdfDocument>, preferredSelectId);
       } catch (err) {
         setError(
           err instanceof Error ? err.message : "Unable to reach PDF backend"
@@ -102,7 +117,7 @@ export default function PdfWorkspace({ activeToken }: PdfWorkspaceProps) {
         if (!res.ok) {
           throw new Error(data?.message || `Failed to load PDFs (${res.status})`);
         }
-        applyPageData(data as PdfPageResponse);
+        applyPageData(data as SpringPageResponse<PdfDocument>);
       } catch (err) {
         if (!cancelled) {
           setError(
@@ -177,6 +192,80 @@ export default function PdfWorkspace({ activeToken }: PdfWorkspaceProps) {
     }
   };
 
+  const openSignDialog = () => {
+    setSignError(null);
+    setSignPin("");
+    setShowSignModal(true);
+  };
+
+  const handleSignSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!selectedDoc) return;
+
+    setSigning(true);
+    setSignError(null);
+    try {
+      const res = await fetch(
+        `/api/pdf/${encodeURIComponent(selectedDoc.id)}/sign`,
+        {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            keyId: activeToken ? activeToken.id : null,
+            pin: activeToken?.parsed.requiresPin ? signPin : null,
+            reason: signReason.trim() || undefined,
+            location: signLocation.trim() || undefined,
+            signerName: !activeToken ? fallbackSigner.trim() || undefined : undefined,
+          }),
+        }
+      );
+
+      const data = await res.json();
+      if (!res.ok) {
+        throw new Error(data?.message || `Signing failed (${res.status})`);
+      }
+
+      const updated = data as PdfDocument;
+      setShowSignModal(false);
+      setSignPin("");
+      await loadDocuments(page, updated.id);
+    } catch (err) {
+      setSignError(err instanceof Error ? err.message : "Failed to sign PDF");
+    } finally {
+      setSigning(false);
+    }
+  };
+
+  const handleVerify = async () => {
+    if (!selectedDoc) return;
+    setVerifying(true);
+    setVerifyError(null);
+    setVerification(null);
+
+    try {
+      const res = await fetch(
+        `/api/pdf/${encodeURIComponent(selectedDoc.id)}/verify`,
+        { cache: "no-store" }
+      );
+      const data = await res.json();
+      if (!res.ok) {
+        throw new Error(data?.message || `Verification failed (${res.status})`);
+      }
+      setVerification(data as PdfVerificationResponse);
+    } catch (err) {
+      setVerifyError(
+        err instanceof Error ? err.message : "Failed to verify PDF signatures"
+      );
+    } finally {
+      setVerifying(false);
+    }
+  };
+
+  const isSigned = selectedDoc?.status === "SIGNED";
+  const previewVersion = selectedDoc
+    ? encodeURIComponent(selectedDoc.signedAt ?? selectedDoc.createdAt)
+    : "0";
+
   return (
     <div className="card-body p-4 md:p-5 flex flex-col gap-3 h-full min-h-0">
       {/* Workspace Header */}
@@ -191,7 +280,7 @@ export default function PdfWorkspace({ activeToken }: PdfWorkspaceProps) {
             </span>
           </div>
           <p className="text-xs text-base-content/60 truncate">
-            Generate A4 PDFs, inspect stored files, and stage signing with the mounted key.
+            Generate A4 PDFs, seal PKCS#7 digital signatures, and verify stored documents.
           </p>
         </div>
 
@@ -306,6 +395,7 @@ export default function PdfWorkspace({ activeToken }: PdfWorkspaceProps) {
             ) : (
               documents.map((doc) => {
                 const isSelected = doc.id === selectedId;
+                const docSigned = doc.status === "SIGNED";
                 return (
                   <div
                     key={doc.id}
@@ -335,8 +425,17 @@ export default function PdfWorkspace({ activeToken }: PdfWorkspaceProps) {
                         PDF
                       </div>
                       <div className="min-w-0">
-                        <div className="text-xs font-semibold truncate">
-                          {doc.title}
+                        <div className="flex items-center gap-1.5">
+                          <span className="text-xs font-semibold truncate">
+                            {doc.title}
+                          </span>
+                          <span
+                            className={`badge badge-xs badge-soft shrink-0 ${
+                              docSigned ? "badge-success" : "badge-info"
+                            }`}
+                          >
+                            {docSigned ? "Signed" : "Draft"}
+                          </span>
                         </div>
                         <div className="flex flex-wrap items-center gap-1.5 text-[11px] text-base-content/60 tabular-nums mt-0.5">
                           <span>{doc.pageFormat}</span>
@@ -375,20 +474,43 @@ export default function PdfWorkspace({ activeToken }: PdfWorkspaceProps) {
             <>
               <div className="flex flex-wrap items-center justify-between gap-2 px-3.5 py-2 border-b border-base-content/10 bg-base-200 shrink-0">
                 <div className="flex items-center gap-2 min-w-0">
-                  <span className="text-xs font-semibold truncate max-w-xs">
+                  <span className="text-xs font-semibold truncate max-w-44 sm:max-w-xs">
                     {selectedDoc.title}
                   </span>
                   <span className="badge badge-xs badge-ghost tabular-nums">
                     {selectedDoc.pageFormat} · {formatBytes(selectedDoc.fileSize)}
                   </span>
-                  <span className="badge badge-xs badge-soft badge-info">
-                    Unsigned Draft
+                  <span
+                    className={`badge badge-xs badge-soft ${
+                      isSigned ? "badge-success" : "badge-info"
+                    }`}
+                  >
+                    {isSigned ? "Signed PDF" : "Unsigned Draft"}
                   </span>
                 </div>
 
-                <div className="flex items-center gap-1.5 shrink-0">
+                <div className="flex flex-wrap items-center gap-1.5 shrink-0">
+                  <button
+                    type="button"
+                    onClick={openSignDialog}
+                    className="btn btn-xs btn-success"
+                  >
+                    {isSigned ? "Add Signature" : "Sign PDF"}
+                  </button>
+                  <button
+                    type="button"
+                    disabled={verifying}
+                    onClick={() => void handleVerify()}
+                    className="btn btn-xs btn-soft btn-info"
+                  >
+                    {verifying ? (
+                      <span className="loading loading-spinner loading-xs" />
+                    ) : (
+                      "Verify"
+                    )}
+                  </button>
                   <a
-                    href={`/api/pdf/${encodeURIComponent(selectedDoc.id)}/preview`}
+                    href={`/api/pdf/${encodeURIComponent(selectedDoc.id)}/preview?v=${previewVersion}`}
                     target="_blank"
                     rel="noreferrer"
                     className="btn btn-xs btn-soft"
@@ -396,7 +518,7 @@ export default function PdfWorkspace({ activeToken }: PdfWorkspaceProps) {
                     Open Tab
                   </a>
                   <a
-                    href={`/api/pdf/${encodeURIComponent(selectedDoc.id)}/preview?download=1`}
+                    href={`/api/pdf/${encodeURIComponent(selectedDoc.id)}/preview?download=1&v=${previewVersion}`}
                     download={`${selectedDoc.title || selectedDoc.id}.pdf`}
                     className="btn btn-xs btn-primary btn-soft"
                   >
@@ -407,8 +529,8 @@ export default function PdfWorkspace({ activeToken }: PdfWorkspaceProps) {
 
               <div className="flex-1 min-h-0 bg-base-300 relative">
                 <iframe
-                  key={selectedDoc.id}
-                  src={`/api/pdf/${encodeURIComponent(selectedDoc.id)}/preview#toolbar=1&navpanes=0`}
+                  key={`${selectedDoc.id}-${selectedDoc.signedAt ?? "draft"}`}
+                  src={`/api/pdf/${encodeURIComponent(selectedDoc.id)}/preview?v=${previewVersion}#toolbar=1&navpanes=0`}
                   title={`Preview of ${selectedDoc.title}`}
                   className="w-full h-full border-0"
                 />
@@ -416,7 +538,7 @@ export default function PdfWorkspace({ activeToken }: PdfWorkspaceProps) {
 
               {/* Compact Lifecycle Footer */}
               <div className="flex flex-wrap items-center justify-between gap-2 px-3.5 py-1.5 border-t border-base-content/10 bg-base-200 text-[11px] text-base-content/65 shrink-0">
-                <div className="flex items-center gap-2 truncate tabular-nums">
+                <div className="flex flex-wrap items-center gap-2 truncate tabular-nums">
                   <span className="text-success font-medium">● Stored</span>
                   <span>→</span>
                   <span
@@ -429,7 +551,13 @@ export default function PdfWorkspace({ activeToken }: PdfWorkspaceProps) {
                       : "○ Mount Key in Dock"}
                   </span>
                   <span>→</span>
-                  <span className="opacity-75">○ Backend PAdES Sign (Next)</span>
+                  <span
+                    className={isSigned ? "text-success font-medium" : "opacity-75"}
+                  >
+                    {isSigned
+                      ? `● Sealed (${selectedDoc.signatureFingerprint?.slice(0, 18) ?? "PKCS#7"}…)`
+                      : "○ Ready to Sign"}
+                  </span>
                 </div>
                 <span className="tabular-nums opacity-60 hidden sm:inline">
                   ID: {selectedDoc.id.slice(0, 8)}…
@@ -457,7 +585,7 @@ export default function PdfWorkspace({ activeToken }: PdfWorkspaceProps) {
               </div>
               <h2 className="text-sm font-semibold">Select a PDF to Preview</h2>
               <p className="text-xs text-base-content/60 max-w-sm">
-                Choose a generated document from the left list or generate a new A4 PDF to inspect it inline.
+                Choose a generated document from the left list or generate a new A4 PDF to inspect, sign, and verify it.
               </p>
             </div>
           )}
@@ -558,6 +686,276 @@ export default function PdfWorkspace({ activeToken }: PdfWorkspaceProps) {
           <div
             className="modal-backdrop"
             onClick={() => setShowGenerateModal(false)}
+          />
+        </dialog>
+      )}
+
+      {/* Sign PDF Modal */}
+      {showSignModal && selectedDoc && (
+        <dialog className="modal modal-open">
+          <div className="modal-box max-w-md bg-base-100 border border-base-content/10">
+            <div className="flex items-start justify-between gap-3 pb-3 border-b border-base-content/10">
+              <div>
+                <h3 className="text-base font-semibold">Sign &amp; Seal PDF</h3>
+                <p className="text-xs text-base-content/60 mt-0.5 truncate max-w-xs">
+                  {selectedDoc.title}
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setShowSignModal(false)}
+                className="btn btn-ghost btn-xs btn-circle"
+                aria-label="Close sign modal"
+              >
+                ✕
+              </button>
+            </div>
+
+            <form onSubmit={handleSignSubmit} className="mt-4 flex flex-col gap-3">
+              {signError && (
+                <div className="alert alert-error alert-soft text-xs py-2">
+                  <span>{signError}</span>
+                </div>
+              )}
+
+              <div className="rounded-box bg-base-200 border border-base-content/10 px-3 py-2.5 text-xs">
+                {activeToken ? (
+                  <div className="flex flex-col gap-1">
+                    <div className="flex items-center justify-between">
+                      <span className="font-semibold text-success">
+                        Using Mounted Key
+                      </span>
+                      <span className="badge badge-xs badge-soft badge-success">
+                        {activeToken.parsed.algorithm}
+                      </span>
+                    </div>
+                    <div className="text-base-content/75 truncate">
+                      {activeToken.parsed.subject}
+                    </div>
+                    <div className="text-[11px] text-base-content/55 tabular-nums truncate">
+                      {activeToken.fingerprint}
+                    </div>
+                  </div>
+                ) : (
+                  <div className="flex flex-col gap-2">
+                    <div className="text-warning font-medium">
+                      No key mounted in dock — backend will auto-provision a key:
+                    </div>
+                    <input
+                      type="text"
+                      value={fallbackSigner}
+                      onChange={(e) => setFallbackSigner(e.target.value)}
+                      placeholder="Signer Common Name"
+                      className="input input-xs input-bordered w-full select-text"
+                    />
+                  </div>
+                )}
+              </div>
+
+              {activeToken?.parsed.requiresPin && (
+                <fieldset className="fieldset">
+                  <legend className="fieldset-legend text-xs">Keystore PIN</legend>
+                  <input
+                    type="password"
+                    required
+                    value={signPin}
+                    onChange={(e) => setSignPin(e.target.value)}
+                    placeholder="Enter token PIN (default: 123456)"
+                    className="input input-sm input-bordered w-full tabular-nums select-text"
+                  />
+                </fieldset>
+              )}
+
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <fieldset className="fieldset">
+                  <legend className="fieldset-legend text-xs">Reason</legend>
+                  <input
+                    type="text"
+                    value={signReason}
+                    onChange={(e) => setSignReason(e.target.value)}
+                    className="input input-sm input-bordered w-full select-text"
+                  />
+                </fieldset>
+                <fieldset className="fieldset">
+                  <legend className="fieldset-legend text-xs">Location</legend>
+                  <input
+                    type="text"
+                    value={signLocation}
+                    onChange={(e) => setSignLocation(e.target.value)}
+                    className="input input-sm input-bordered w-full select-text"
+                  />
+                </fieldset>
+              </div>
+
+              <div className="modal-action mt-1">
+                <button
+                  type="button"
+                  onClick={() => setShowSignModal(false)}
+                  className="btn btn-sm btn-ghost"
+                >
+                  Cancel
+                </button>
+                <button
+                  type="submit"
+                  disabled={signing}
+                  className="btn btn-sm btn-success"
+                >
+                  {signing ? (
+                    <>
+                      <span className="loading loading-spinner loading-xs" />
+                      Signing...
+                    </>
+                  ) : (
+                    "Apply Signature"
+                  )}
+                </button>
+              </div>
+            </form>
+          </div>
+          <div
+            className="modal-backdrop"
+            onClick={() => setShowSignModal(false)}
+          />
+        </dialog>
+      )}
+
+      {/* Verify Signatures Modal */}
+      {(verification || verifyError) && (
+        <dialog className="modal modal-open">
+          <div className="modal-box max-w-xl bg-base-100 border border-base-content/10">
+            <div className="flex items-start justify-between gap-3 pb-3 border-b border-base-content/10">
+              <div>
+                <h3 className="text-base font-semibold">
+                  PKCS#7 Signature Verification
+                </h3>
+                <p className="text-xs text-base-content/60 mt-0.5">
+                  {selectedDoc?.title}
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => {
+                  setVerification(null);
+                  setVerifyError(null);
+                }}
+                className="btn btn-ghost btn-xs btn-circle"
+                aria-label="Close verification modal"
+              >
+                ✕
+              </button>
+            </div>
+
+            {verifyError ? (
+              <div className="alert alert-error alert-soft text-xs mt-4">
+                <span>{verifyError}</span>
+              </div>
+            ) : verification ? (
+              <div className="mt-4 flex flex-col gap-3">
+                <div className="flex items-center justify-between rounded-box bg-base-200 border border-base-content/10 px-3.5 py-2.5">
+                  <div className="flex items-center gap-2">
+                    <span
+                      className={`badge badge-sm badge-soft ${
+                        verification.valid
+                          ? "badge-success"
+                          : verification.signed
+                          ? "badge-error"
+                          : "badge-warning"
+                      }`}
+                    >
+                      {verification.valid
+                        ? "Valid Signature"
+                        : verification.signed
+                        ? "Invalid / Modified"
+                        : "Unsigned PDF"}
+                    </span>
+                    <span className="text-xs text-base-content/70 tabular-nums">
+                      {verification.signatureCount}{" "}
+                      {verification.signatureCount === 1
+                        ? "signature"
+                        : "signatures"}{" "}
+                      found
+                    </span>
+                  </div>
+                </div>
+
+                {verification.signatures.map((sig) => (
+                  <div
+                    key={sig.fieldName}
+                    className="rounded-box bg-base-200 border border-base-content/10 p-3 text-xs flex flex-col gap-1.5"
+                  >
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="font-semibold">{sig.fieldName}</span>
+                      <div className="flex items-center gap-1.5">
+                        <span
+                          className={`badge badge-xs badge-soft ${
+                            sig.integrityValid ? "badge-success" : "badge-error"
+                          }`}
+                        >
+                          {sig.integrityValid ? "Digest OK" : "Digest Failed"}
+                        </span>
+                        <span
+                          className={`badge badge-xs badge-soft ${
+                            sig.coversWholeDocument
+                              ? "badge-success"
+                              : "badge-warning"
+                          }`}
+                        >
+                          {sig.coversWholeDocument
+                            ? "Whole Doc"
+                            : "Partial / Incremental"}
+                        </span>
+                      </div>
+                    </div>
+                    <div className="flex justify-between gap-2">
+                      <span className="text-base-content/60">Subject:</span>
+                      <span className="text-right font-medium">{sig.subject}</span>
+                    </div>
+                    {sig.fingerprint && (
+                      <div className="flex justify-between gap-2">
+                        <span className="text-base-content/60">Fingerprint:</span>
+                        <span className="text-right tabular-nums break-all">
+                          {sig.fingerprint}
+                        </span>
+                      </div>
+                    )}
+                    {sig.reason && (
+                      <div className="flex justify-between gap-2">
+                        <span className="text-base-content/60">Reason:</span>
+                        <span className="text-right">{sig.reason}</span>
+                      </div>
+                    )}
+                    {sig.signDate && (
+                      <div className="flex justify-between gap-2">
+                        <span className="text-base-content/60">Signed At:</span>
+                        <span className="text-right tabular-nums">
+                          {formatTimestamp(sig.signDate)}
+                        </span>
+                      </div>
+                    )}
+                  </div>
+                ))}
+              </div>
+            ) : null}
+
+            <div className="modal-action">
+              <button
+                type="button"
+                onClick={() => {
+                  setVerification(null);
+                  setVerifyError(null);
+                }}
+                className="btn btn-sm btn-primary"
+              >
+                Close
+              </button>
+            </div>
+          </div>
+          <div
+            className="modal-backdrop"
+            onClick={() => {
+              setVerification(null);
+              setVerifyError(null);
+            }}
           />
         </dialog>
       )}

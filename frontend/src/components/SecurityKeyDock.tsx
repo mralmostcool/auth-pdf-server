@@ -1,31 +1,46 @@
 "use client";
 
-import { useState } from "react";
+import { useCallback, useEffect, useState } from "react";
 import {
-  UnifiedSecurityToken,
-  KeyFormat,
   CryptoAlgorithm,
   KeyCustomizationOptions,
-  generateSecurityToken,
+  KeyFormat,
+  SigningKeyExport,
+  SigningKeyRecord,
+  UnifiedSecurityToken,
+  mapBackendKeyToToken,
 } from "@/lib/security-token";
+import { SpringPageResponse, normalizeSpringPage } from "@/lib/pdf-types";
 
 interface SecurityKeyDockProps {
   activeToken: UnifiedSecurityToken | null;
   onTokenChange: (token: UnifiedSecurityToken | null) => void;
 }
 
-const FORMAT_OPTIONS: { id: KeyFormat; pill: string; title: string; desc: string }[] = [
+const FORMAT_OPTIONS: {
+  id: KeyFormat;
+  pill: string;
+  title: string;
+  desc: string;
+}[] = [
   { id: "PKCS12", pill: ".p12 / .pfx", title: "PKCS#12 (.p12)", desc: "Encrypted PFX keystore" },
-  { id: "PEM_BUNDLE", pill: ".pem bundle", title: "PEM Bundle (.pem)", desc: "Certificate + private key" },
-  { id: "HARDWARE_TOKEN", pill: ".token (HW)", title: "Hardware (.token)", desc: "FIDO2 / YubiKey profile" },
+  { id: "PEM_BUNDLE", pill: ".pem cert", title: "X.509 PEM (.pem)", desc: "Certificate + PKCS#12" },
+  { id: "HARDWARE_TOKEN", pill: ".token (HW)", title: "Hardware (.token)", desc: "ECDSA / PIV profile" },
 ];
 
 export default function SecurityKeyDock({
   activeToken,
   onTokenChange,
 }: SecurityKeyDockProps) {
+  const [savedKeys, setSavedKeys] = useState<SigningKeyRecord[]>([]);
+  const [selectedSavedId, setSelectedSavedId] = useState<string>("");
+  const [creating, setCreating] = useState(false);
+  const [deleting, setDeleting] = useState(false);
+  const [dockError, setDockError] = useState<string | null>(null);
+
   const [showConfigModal, setShowConfigModal] = useState(false);
   const [showInspector, setShowInspector] = useState(false);
+  const [loadingExport, setLoadingExport] = useState(false);
   const [copied, setCopied] = useState(false);
 
   const [form, setForm] = useState<KeyCustomizationOptions>({
@@ -40,14 +55,125 @@ export default function SecurityKeyDock({
     slotLabel: "USB-SLOT-0",
   });
 
-  const handleQuickMount = () => {
-    onTokenChange(generateSecurityToken(form));
+  const refreshSavedKeys = useCallback(async () => {
+    try {
+      const res = await fetch("/api/signing/keys?page=0&size=20", {
+        cache: "no-store",
+      });
+      if (!res.ok) return;
+      const data = (await res.json()) as SpringPageResponse<SigningKeyRecord>;
+      const normalized = normalizeSpringPage(data);
+      setSavedKeys(normalized.items);
+      setSelectedSavedId((prev) => {
+        if (prev && normalized.items.some((k) => k.id === prev)) return prev;
+        return normalized.items[0]?.id ?? "";
+      });
+    } catch {
+      // Backend might still be starting
+    }
+  }, []);
+
+  useEffect(() => {
+    let cancelled = false;
+
+    const loadInitialKeys = async () => {
+      try {
+        const res = await fetch("/api/signing/keys?page=0&size=20", {
+          cache: "no-store",
+        });
+        if (!res.ok || cancelled) return;
+        const data = (await res.json()) as SpringPageResponse<SigningKeyRecord>;
+        if (cancelled) return;
+        const normalized = normalizeSpringPage(data);
+        setSavedKeys(normalized.items);
+        if (normalized.items[0]) {
+          setSelectedSavedId(normalized.items[0].id);
+        }
+      } catch {
+        // Ignore initial offline state
+      }
+    };
+
+    void loadInitialKeys();
+    return () => {
+      cancelled = true;
+    };
+  }, []);
+
+  const fetchExportBundle = useCallback(
+    async (keyId: string): Promise<SigningKeyExport> => {
+      const res = await fetch(
+        `/api/signing/keys/${encodeURIComponent(keyId)}/export`,
+        { cache: "no-store" }
+      );
+      const data = await res.json();
+      if (!res.ok) {
+        throw new Error(data?.message || `Export failed (${res.status})`);
+      }
+      return data as SigningKeyExport;
+    },
+    []
+  );
+
+  const mountKeyRecord = useCallback(
+    async (record: SigningKeyRecord) => {
+      try {
+        const exported = await fetchExportBundle(record.id);
+        onTokenChange(mapBackendKeyToToken(record, exported));
+      } catch {
+        onTokenChange(mapBackendKeyToToken(record, null));
+      }
+    },
+    [fetchExportBundle, onTokenChange]
+  );
+
+  const createAndMountKey = async () => {
+    setCreating(true);
+    setDockError(null);
+    try {
+      const res = await fetch("/api/signing/keys", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          commonName: form.commonName,
+          organization: form.organization,
+          country: form.country,
+          format: form.format,
+          algorithm: form.algorithm,
+          validityYears: form.validityYears,
+          pinProtected: form.pinProtected,
+          pinCode: form.pinProtected ? form.pinCode : null,
+          slotLabel: form.slotLabel,
+        }),
+      });
+      const data = await res.json();
+      if (!res.ok) {
+        throw new Error(data?.message || `Key creation failed (${res.status})`);
+      }
+
+      const created = data as SigningKeyRecord;
+      await refreshSavedKeys();
+      await mountKeyRecord(created);
+      setShowConfigModal(false);
+    } catch (err) {
+      setDockError(
+        err instanceof Error ? err.message : "Failed to create signing key"
+      );
+    } finally {
+      setCreating(false);
+    }
   };
 
-  const handleCustomMount = (e: React.FormEvent) => {
+  const handleMountSaved = async () => {
+    const found = savedKeys.find((k) => k.id === selectedSavedId);
+    if (!found) return;
+    setDockError(null);
+    await mountKeyRecord(found);
+  };
+
+  const handleCustomMount = async (e: React.FormEvent) => {
     e.preventDefault();
-    onTokenChange(generateSecurityToken(form));
-    setShowConfigModal(false);
+    await createAndMountKey();
   };
 
   const handleEject = () => {
@@ -55,13 +181,87 @@ export default function SecurityKeyDock({
     setShowInspector(false);
   };
 
-  const downloadFile = () => {
+  const handleRevokeActive = async () => {
     if (!activeToken) return;
-    const blob = new Blob([activeToken.rawPayload], { type: activeToken.mimeType });
+    setDeleting(true);
+    setDockError(null);
+    try {
+      const res = await fetch(
+        `/api/signing/keys/${encodeURIComponent(activeToken.id)}`,
+        { method: "DELETE" }
+      );
+      if (!res.ok && res.status !== 204) {
+        const data = await res.json().catch(() => ({}));
+        throw new Error(data?.message || `Revoke failed (${res.status})`);
+      }
+      onTokenChange(null);
+      setShowInspector(false);
+      await refreshSavedKeys();
+    } catch (err) {
+      setDockError(
+        err instanceof Error ? err.message : "Failed to delete signing key"
+      );
+    } finally {
+      setDeleting(false);
+    }
+  };
+
+  const handleOpenInspector = async () => {
+    if (!activeToken) return;
+    setShowInspector(true);
+    if (!activeToken.keystoreBase64) {
+      setLoadingExport(true);
+      try {
+        const exported = await fetchExportBundle(activeToken.id);
+        const matchingRecord = savedKeys.find((k) => k.id === activeToken.id);
+        if (matchingRecord) {
+          onTokenChange(mapBackendKeyToToken(matchingRecord, exported));
+        }
+      } catch {
+        // Keep partial payload
+      } finally {
+        setLoadingExport(false);
+      }
+    }
+  };
+
+  const downloadFile = async () => {
+    if (!activeToken) return;
+    let tokenToExport = activeToken;
+    if (!tokenToExport.keystoreBase64) {
+      try {
+        const exported = await fetchExportBundle(tokenToExport.id);
+        const matchingRecord = savedKeys.find((k) => k.id === tokenToExport.id);
+        if (matchingRecord) {
+          tokenToExport = mapBackendKeyToToken(matchingRecord, exported);
+          onTokenChange(tokenToExport);
+        }
+      } catch (err) {
+        setDockError(
+          err instanceof Error ? err.message : "Failed to export signing key"
+        );
+        return;
+      }
+    }
+
+    let blob: Blob;
+    if (tokenToExport.format === "PKCS12" && tokenToExport.keystoreBase64) {
+      const binary = atob(tokenToExport.keystoreBase64);
+      const bytes = new Uint8Array(binary.length);
+      for (let i = 0; i < binary.length; i++) {
+        bytes[i] = binary.charCodeAt(i);
+      }
+      blob = new Blob([bytes], { type: tokenToExport.mimeType });
+    } else {
+      blob = new Blob([tokenToExport.rawPayload], {
+        type: tokenToExport.mimeType,
+      });
+    }
+
     const url = URL.createObjectURL(blob);
     const a = document.createElement("a");
     a.href = url;
-    a.download = activeToken.fileName;
+    a.download = tokenToExport.fileName;
     a.click();
     URL.revokeObjectURL(url);
   };
@@ -74,7 +274,7 @@ export default function SecurityKeyDock({
   };
 
   return (
-    <div className="card-body p-4 justify-between gap-3 h-full">
+    <div className="card-body p-4 justify-between gap-2.5 h-full">
       {/* Dock Header */}
       <div className="flex flex-wrap items-center justify-between gap-2">
         <div className="flex items-center gap-2.5">
@@ -98,6 +298,12 @@ export default function SecurityKeyDock({
           >
             {activeToken ? `${activeToken.parsed.slotLabel}: MOUNTED` : "SLOT 0: EMPTY"}
           </span>
+
+          {dockError && (
+            <span className="badge badge-xs badge-soft badge-error truncate max-w-xs">
+              {dockError}
+            </span>
+          )}
         </div>
 
         {/* Format Selector Tabs when Idle */}
@@ -108,7 +314,14 @@ export default function SecurityKeyDock({
                 key={opt.id}
                 type="button"
                 role="tab"
-                onClick={() => setForm((prev) => ({ ...prev, format: opt.id }))}
+                onClick={() =>
+                  setForm((prev) => ({
+                    ...prev,
+                    format: opt.id,
+                    algorithm:
+                      opt.id === "HARDWARE_TOKEN" ? "ECDSA-P256" : prev.algorithm,
+                  }))
+                }
                 className={`tab font-medium ${form.format === opt.id ? "tab-active" : ""}`}
               >
                 {opt.pill}
@@ -120,9 +333,9 @@ export default function SecurityKeyDock({
 
       {/* Main Dock Slot */}
       {!activeToken ? (
-        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 rounded-box border border-dashed border-base-content/20 bg-base-200/70 px-4 py-3">
+        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 rounded-box border border-dashed border-base-content/20 bg-base-200/70 px-4 py-2.5">
           <div className="flex items-center gap-3 min-w-0">
-            <div className="w-10 h-10 rounded-box bg-base-300 border border-base-content/10 flex items-center justify-center shrink-0 text-base-content/70">
+            <div className="w-9 h-9 rounded-box bg-base-300 border border-base-content/10 flex items-center justify-center shrink-0 text-base-content/70">
               <svg
                 xmlns="http://www.w3.org/2000/svg"
                 viewBox="0 0 24 24"
@@ -131,7 +344,7 @@ export default function SecurityKeyDock({
                 strokeWidth="1.75"
                 strokeLinecap="round"
                 strokeLinejoin="round"
-                className="w-5 h-5"
+                className="w-4 h-4"
               >
                 <path d="M12 2v12" />
                 <path d="m8 6 4-4 4 4" />
@@ -159,27 +372,59 @@ export default function SecurityKeyDock({
             </div>
           </div>
 
-          <div className="flex items-center gap-2 shrink-0">
+          <div className="flex flex-wrap items-center gap-2 shrink-0">
+            {savedKeys.length > 0 && (
+              <div className="join">
+                <select
+                  aria-label="Saved signing keys"
+                  value={selectedSavedId}
+                  onChange={(e) => setSelectedSavedId(e.target.value)}
+                  className="select select-xs sm:select-sm select-bordered join-item max-w-44"
+                >
+                  {savedKeys.map((k) => (
+                    <option key={k.id} value={k.id}>
+                      {k.alias} · {k.algorithm}
+                    </option>
+                  ))}
+                </select>
+                <button
+                  type="button"
+                  onClick={() => void handleMountSaved()}
+                  className="btn btn-xs sm:btn-sm btn-soft btn-success join-item"
+                >
+                  Mount
+                </button>
+              </div>
+            )}
+
             <button
               type="button"
               onClick={() => setShowConfigModal(true)}
-              className="btn btn-sm btn-soft"
+              className="btn btn-xs sm:btn-sm btn-soft"
             >
-              Customize Key
+              Customize
             </button>
             <button
               type="button"
-              onClick={handleQuickMount}
-              className="btn btn-sm btn-primary"
+              disabled={creating}
+              onClick={() => void createAndMountKey()}
+              className="btn btn-xs sm:btn-sm btn-primary"
             >
-              Generate &amp; Mount
+              {creating ? (
+                <>
+                  <span className="loading loading-spinner loading-xs" />
+                  Issuing...
+                </>
+              ) : (
+                "Generate & Mount"
+              )}
             </button>
           </div>
         </div>
       ) : (
-        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 rounded-box border border-success/35 bg-base-200 px-4 py-3">
+        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 rounded-box border border-success/35 bg-base-200 px-4 py-2.5">
           <div className="flex items-center gap-3 min-w-0">
-            <div className="w-10 h-10 rounded-box bg-success/15 border border-success/25 text-success flex items-center justify-center shrink-0">
+            <div className="w-9 h-9 rounded-box bg-success/15 border border-success/25 text-success flex items-center justify-center shrink-0">
               <svg
                 xmlns="http://www.w3.org/2000/svg"
                 viewBox="0 0 24 24"
@@ -188,7 +433,7 @@ export default function SecurityKeyDock({
                 strokeWidth="1.75"
                 strokeLinecap="round"
                 strokeLinejoin="round"
-                className="w-5 h-5"
+                className="w-4 h-4"
               >
                 <circle cx="7.5" cy="15.5" r="5.5" />
                 <path d="m21 2-9.6 9.6" />
@@ -219,24 +464,33 @@ export default function SecurityKeyDock({
           <div className="join shrink-0">
             <button
               type="button"
-              onClick={() => setShowInspector(true)}
-              className="btn btn-sm btn-soft btn-info join-item"
+              onClick={() => void handleOpenInspector()}
+              className="btn btn-xs sm:btn-sm btn-soft btn-info join-item"
             >
               Inspect
             </button>
             <button
               type="button"
-              onClick={downloadFile}
-              className="btn btn-sm btn-soft join-item"
+              onClick={() => void downloadFile()}
+              className="btn btn-xs sm:btn-sm btn-soft join-item"
             >
               Export
             </button>
             <button
               type="button"
               onClick={handleEject}
-              className="btn btn-sm btn-soft btn-error join-item"
+              className="btn btn-xs sm:btn-sm btn-soft btn-warning join-item"
             >
               Eject
+            </button>
+            <button
+              type="button"
+              disabled={deleting}
+              onClick={() => void handleRevokeActive()}
+              className="btn btn-xs sm:btn-sm btn-soft btn-error join-item"
+              title="Delete key from PostgreSQL"
+            >
+              {deleting ? "..." : "Revoke"}
             </button>
           </div>
         </div>
@@ -249,10 +503,10 @@ export default function SecurityKeyDock({
             <div className="flex items-start justify-between gap-3 pb-3 border-b border-base-content/10">
               <div>
                 <h3 className="text-base font-semibold text-base-content">
-                  Customize Virtual Security Token
+                  Issue Backend Signing Key
                 </h3>
                 <p className="text-xs text-base-content/60 mt-0.5">
-                  Configure certificate identity, cryptographic algorithm, and PIN policy.
+                  Generates a real X.509 certificate &amp; PKCS#12 keystore persisted in PostgreSQL.
                 </p>
               </div>
               <button
@@ -266,6 +520,12 @@ export default function SecurityKeyDock({
             </div>
 
             <form onSubmit={handleCustomMount} className="mt-4 flex flex-col gap-4">
+              {dockError && (
+                <div className="alert alert-error alert-soft text-xs py-2">
+                  <span>{dockError}</span>
+                </div>
+              )}
+
               {/* Format Cards */}
               <fieldset className="fieldset">
                 <legend className="fieldset-legend text-xs">Token Format</legend>
@@ -280,7 +540,8 @@ export default function SecurityKeyDock({
                           setForm((prev) => ({
                             ...prev,
                             format: item.id,
-                            algorithm: item.id === "HARDWARE_TOKEN" ? "ED25519" : prev.algorithm,
+                            algorithm:
+                              item.id === "HARDWARE_TOKEN" ? "ECDSA-P256" : prev.algorithm,
                           }))
                         }
                         className={`btn h-auto py-2.5 px-3 flex-col items-start text-left font-normal ${
@@ -305,7 +566,7 @@ export default function SecurityKeyDock({
                     value={form.commonName}
                     onChange={(e) => setForm({ ...form, commonName: e.target.value })}
                     placeholder="e.g. Neeraj Gupta"
-                    className="input input-sm input-bordered w-full"
+                    className="input input-sm input-bordered w-full select-text"
                   />
                 </fieldset>
 
@@ -317,7 +578,7 @@ export default function SecurityKeyDock({
                     value={form.organization}
                     onChange={(e) => setForm({ ...form, organization: e.target.value })}
                     placeholder="e.g. Auth-PDF Security"
-                    className="input input-sm input-bordered w-full"
+                    className="input input-sm input-bordered w-full select-text"
                   />
                 </fieldset>
               </div>
@@ -334,7 +595,7 @@ export default function SecurityKeyDock({
                     onChange={(e) =>
                       setForm({ ...form, country: e.target.value.toUpperCase() })
                     }
-                    className="input input-sm input-bordered w-full uppercase"
+                    className="input input-sm input-bordered w-full uppercase select-text"
                   />
                 </fieldset>
 
@@ -350,7 +611,6 @@ export default function SecurityKeyDock({
                     <option value="RSA-2048">RSA-2048</option>
                     <option value="RSA-4096">RSA-4096</option>
                     <option value="ECDSA-P256">ECDSA-P256</option>
-                    <option value="ED25519">ED25519</option>
                   </select>
                 </fieldset>
 
@@ -364,7 +624,7 @@ export default function SecurityKeyDock({
                     onChange={(e) =>
                       setForm({ ...form, validityYears: Number(e.target.value) })
                     }
-                    className="input input-sm input-bordered w-full tabular-nums"
+                    className="input input-sm input-bordered w-full tabular-nums select-text"
                   />
                 </fieldset>
 
@@ -374,7 +634,7 @@ export default function SecurityKeyDock({
                     type="text"
                     value={form.slotLabel}
                     onChange={(e) => setForm({ ...form, slotLabel: e.target.value })}
-                    className="input input-sm input-bordered w-full"
+                    className="input input-sm input-bordered w-full select-text"
                   />
                 </fieldset>
               </div>
@@ -393,7 +653,7 @@ export default function SecurityKeyDock({
                       Require PIN / Passphrase
                     </div>
                     <div className="text-[11px] text-base-content/60">
-                      Simulate smart card PIN prompt during document signing
+                      Encrypt PKCS#12 keystore and require PIN before signing
                     </div>
                   </div>
                 </label>
@@ -405,7 +665,7 @@ export default function SecurityKeyDock({
                     value={form.pinCode}
                     onChange={(e) => setForm({ ...form, pinCode: e.target.value })}
                     placeholder="PIN"
-                    className="input input-sm input-bordered w-28 text-center tabular-nums"
+                    className="input input-sm input-bordered w-28 text-center tabular-nums select-text"
                   />
                 )}
               </div>
@@ -418,8 +678,8 @@ export default function SecurityKeyDock({
                 >
                   Cancel
                 </button>
-                <button type="submit" className="btn btn-sm btn-primary">
-                  Generate &amp; Mount
+                <button type="submit" disabled={creating} className="btn btn-sm btn-primary">
+                  {creating ? "Generating..." : "Generate & Mount"}
                 </button>
               </div>
             </form>
@@ -462,12 +722,12 @@ export default function SecurityKeyDock({
                 <div className="stat-value text-sm tabular-nums">
                   {activeToken.parsed.validUntil}
                 </div>
-                <div className="stat-desc text-[11px]">Mounted {activeToken.insertedAt}</div>
+                <div className="stat-desc text-[11px]">Issued {activeToken.insertedAt}</div>
               </div>
               <div className="stat py-2.5 px-3.5">
-                <div className="stat-title text-[11px]">PIN Status</div>
+                <div className="stat-title text-[11px]">PIN Policy</div>
                 <div className="stat-value text-sm tabular-nums">
-                  {activeToken.parsed.requiresPin ? activeToken.parsed.pinCode : "Unlocked"}
+                  {activeToken.parsed.requiresPin ? "PIN Protected" : "Unlocked"}
                 </div>
                 <div className="stat-desc text-[11px]">{activeToken.parsed.slotLabel}</div>
               </div>
@@ -484,7 +744,7 @@ export default function SecurityKeyDock({
               </div>
               <div className="flex justify-between gap-2">
                 <span className="text-base-content/60">Fingerprint:</span>
-                <span className="font-medium tabular-nums text-right">
+                <span className="font-medium tabular-nums text-right break-all">
                   {activeToken.fingerprint}
                 </span>
               </div>
@@ -493,18 +753,20 @@ export default function SecurityKeyDock({
             <div className="mt-3">
               <div className="flex items-center justify-between mb-1.5">
                 <span className="text-xs font-medium text-base-content/70">
-                  Simulated Keystore Payload ({activeToken.rawPayload.length} bytes)
+                  {loadingExport
+                    ? "Loading X.509 / PKCS#12 Bundle..."
+                    : `Certificate & Keystore Bundle (${activeToken.rawPayload.length} chars)`}
                 </span>
                 <button
                   type="button"
-                  onClick={copyPayload}
+                  onClick={() => void copyPayload()}
                   className="btn btn-xs btn-ghost"
                 >
                   {copied ? "Copied" : "Copy Payload"}
                 </button>
               </div>
               <div className="mockup-code bg-base-300 text-base-content max-h-48 overflow-auto text-xs">
-                <pre className="px-4 whitespace-pre-wrap break-all">
+                <pre className="px-4 whitespace-pre-wrap break-all select-text">
                   <code>{activeToken.rawPayload}</code>
                 </pre>
               </div>
@@ -513,7 +775,7 @@ export default function SecurityKeyDock({
             <div className="modal-action">
               <button
                 type="button"
-                onClick={downloadFile}
+                onClick={() => void downloadFile()}
                 className="btn btn-sm btn-soft"
               >
                 Export File
