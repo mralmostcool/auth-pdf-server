@@ -3,7 +3,9 @@ package com.theneerajgupta.pdfserver.pdf;
 import com.theneerajgupta.pdfserver.pdf.dto.GeneratePdfRequest;
 import com.theneerajgupta.pdfserver.pdf.dto.PdfDocumentResponse;
 import com.theneerajgupta.pdfserver.pdf.dto.PdfStatusResponse;
+import com.theneerajgupta.pdfserver.pdf.dto.SignPdfRequest;
 import com.theneerajgupta.pdfserver.pdf.internal.service.PdfService;
+import com.theneerajgupta.pdfserver.signing.dto.PdfVerificationResponse;
 import io.swagger.v3.oas.annotations.Operation;
 import io.swagger.v3.oas.annotations.tags.Tag;
 import jakarta.validation.Valid;
@@ -66,6 +68,20 @@ public class PdfController {
             .header(HttpHeaders.CONTENT_DISPOSITION, "attachment; filename=\"" + id + ".pdf\"")
             .contentType(MediaType.APPLICATION_PDF)
             .body(resource);
+    }
+
+    @PostMapping("/{id}/sign")
+    @Operation(summary = "Digitally sign stored PDF", description = "Applies an embedded cryptographic PKCS#7 signature using a stored or auto-provisioned signing key")
+    public ResponseEntity<PdfDocumentResponse> signPdf(
+            @PathVariable UUID id,
+            @RequestBody(required = false) SignPdfRequest request) {
+        return ResponseEntity.ok(pdfService.signPdf(id, request));
+    }
+
+    @GetMapping("/{id}/verify")
+    @Operation(summary = "Verify PDF digital signatures", description = "Inspects and validates embedded PKCS#7 signatures in the stored PDF")
+    public ResponseEntity<PdfVerificationResponse> verifyPdf(@PathVariable UUID id) {
+        return ResponseEntity.ok(pdfService.verifyPdf(id));
     }
 
     @DeleteMapping("/{id}")

@@ -11,6 +11,11 @@ public record PdfDocumentResponse(
     long fileSize,
     String contentType,
     String pageFormat,
+    String status,
+    UUID signingKeyId,
+    String signerSubject,
+    String signatureFingerprint,
+    Instant signedAt,
     String downloadUrl,
     Instant createdAt
 ) {}

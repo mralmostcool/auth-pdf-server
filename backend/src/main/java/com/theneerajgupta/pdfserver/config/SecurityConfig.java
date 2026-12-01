@@ -31,7 +31,8 @@ public class SecurityConfig {
                     "/swagger-ui.html",
                     "/scalar/**",
                     "/api/public/**",
-                    "/api/pdf/**"
+                    "/api/pdf/**",
+                    "/api/signing/**"
                 ).permitAll()
                 .anyRequest().authenticated()
             );

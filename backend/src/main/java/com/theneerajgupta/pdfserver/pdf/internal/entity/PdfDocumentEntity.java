@@ -43,6 +43,22 @@ public class PdfDocumentEntity {
     @Column(name = "page_format", nullable = false)
     private String pageFormat;
 
+    @Column(nullable = false)
+    @Builder.Default
+    private String status = "DRAFT";
+
+    @Column(name = "signing_key_id")
+    private UUID signingKeyId;
+
+    @Column(name = "signer_subject")
+    private String signerSubject;
+
+    @Column(name = "signature_fingerprint")
+    private String signatureFingerprint;
+
+    @Column(name = "signed_at")
+    private Instant signedAt;
+
     @Column(name = "created_at", nullable = false)
     private Instant createdAt;
 }
