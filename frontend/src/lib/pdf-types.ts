@@ -6,12 +6,37 @@ export interface PdfDocument {
   fileSize: number;
   contentType: string;
   pageFormat: string;
+  status?: "DRAFT" | "SIGNED" | string;
+  signingKeyId?: string | null;
+  signerSubject?: string | null;
+  signatureFingerprint?: string | null;
+  signedAt?: string | null;
   downloadUrl?: string | null;
   createdAt: string;
 }
 
-export interface PdfPageResponse {
-  content: PdfDocument[];
+export interface SignatureDetail {
+  fieldName: string;
+  signerName: string | null;
+  subject: string;
+  fingerprint: string | null;
+  reason: string | null;
+  location: string | null;
+  signDate: string | null;
+  coversWholeDocument: boolean;
+  integrityValid: boolean;
+}
+
+export interface PdfVerificationResponse {
+  documentId: string;
+  signed: boolean;
+  valid: boolean;
+  signatureCount: number;
+  signatures: SignatureDetail[];
+}
+
+export interface SpringPageResponse<T> {
+  content: T[];
   totalElements?: number;
   totalPages?: number;
   number?: number;
@@ -24,8 +49,8 @@ export interface PdfPageResponse {
   };
 }
 
-export function normalizePdfPage(data: PdfPageResponse): {
-  items: PdfDocument[];
+export function normalizeSpringPage<T>(data: SpringPageResponse<T>): {
+  items: T[];
   totalElements: number;
   totalPages: number;
   pageNumber: number;
@@ -47,7 +72,8 @@ export function formatBytes(bytes: number): string {
   return `${(kb / 1024).toFixed(2)} MB`;
 }
 
-export function formatTimestamp(iso: string): string {
+export function formatTimestamp(iso?: string | null): string {
+  if (!iso) return "";
   const date = new Date(iso);
   if (Number.isNaN(date.getTime())) return iso;
   return date.toLocaleString(undefined, {
