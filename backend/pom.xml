@@ -33,8 +33,14 @@
 		<jjwt.version>0.12.6</jjwt.version>
 		<openpdf.version>2.0.3</openpdf.version>
 		<minio.version>8.5.14</minio.version>
+		<bouncycastle.version>1.78.1</bouncycastle.version>
 	</properties>
 	<dependencies>
+		<dependency>
+			<groupId>org.bouncycastle</groupId>
+			<artifactId>bcpkix-jdk18on</artifactId>
+			<version>${bouncycastle.version}</version>
+		</dependency>
 		<dependency>
 			<groupId>io.jsonwebtoken</groupId>
 			<artifactId>jjwt-api</artifactId>
