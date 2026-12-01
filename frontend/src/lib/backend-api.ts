@@ -1,16 +1,13 @@
 export function getBackendBaseUrls(): string[] {
-  const configured =
-    process.env.INTERNAL_API_URL ||
-    process.env.NEXT_PUBLIC_API_URL ||
-    "http://backend:7001";
-
-  const urls = [
-    configured,
+  const candidates = [
+    process.env.INTERNAL_API_URL,
+    process.env.NEXT_PUBLIC_API_URL,
     "http://127.0.0.1:7001",
     "http://localhost:7001",
-  ];
+    "http://backend:7001",
+  ].filter((u): u is string => Boolean(u && u.trim()));
 
-  return Array.from(new Set(urls.map((u) => u.replace(/\/+$/, ""))));
+  return Array.from(new Set(candidates.map((u) => u.replace(/\/+$/, ""))));
 }
 
 export async function fetchFromBackend(
