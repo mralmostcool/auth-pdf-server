@@ -45,6 +45,7 @@ services:
     restart: unless-stopped
     environment:
       PORT: ${FRONTEND_PORT:-7002}
+      INTERNAL_API_URL: http://backend:${SERVER_PORT:-7001}
       NEXT_PUBLIC_API_URL: ${NEXT_PUBLIC_API_URL:-http://localhost:7001}
     ports:
       - "${FRONTEND_PORT:-7002}:${FRONTEND_PORT:-7002}"
